@@ -162,7 +162,7 @@ export const run = async ({ payload, io }: { payload: TSendDocumentCompletedEmai
       const fileNameToUse = envelope.internalVersion === 1 ? envelope.title : envelopeItem.title;
 
       return {
-        filename: fileNameToUse.endsWith('.pdf') ? fileNameToUse : `${fileNameToUse}.pdf`,
+        filename: fileNameToUse.toLowerCase().endsWith('.pdf') ? fileNameToUse : `${fileNameToUse}.pdf`,
         content: Buffer.from(file),
         contentType: 'application/pdf',
       };
