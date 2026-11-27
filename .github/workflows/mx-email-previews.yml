@@ -1,7 +1,8 @@
 name: MX email previews
 
 # Renders every email with sample data and uploads the HTML as the email-previews artifact, then
-# type-checks the email package and the app. Nothing is sent and nothing is deployed.
+# type-checks the email package and the app and runs MX's unit tests. Nothing is sent and nothing is
+# deployed.
 
 on:
   push:
@@ -69,3 +70,8 @@ jobs:
       - name: Type check the app
         if: ${{ !cancelled() && steps.prisma.outcome == 'success' }}
         run: npm run typecheck -w @documenso/remix
+
+      # MX's own unit tests in packages/lib (Documenso's own suites run upstream, not here).
+      - name: Unit test the typed signature fit
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm run test -w @documenso/lib -- universal/field-renderer/fit-typed-signature.test.ts

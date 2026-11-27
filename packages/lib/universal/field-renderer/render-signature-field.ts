@@ -8,6 +8,7 @@ import { calculateOverflowLayout } from './calculate-overflow-layout';
 import { createFieldHoverInteraction, upsertFieldGroup, upsertFieldRect } from './field-generic-items';
 import type { FieldToRender, RenderFieldElementOptions } from './field-renderer';
 import { calculateFieldPosition } from './field-renderer';
+import { fitTypedSignature, getPrimaryFontFamily } from './fit-typed-signature';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 let SkiaImage: any;
@@ -182,13 +183,24 @@ const createFieldSignature = (field: FieldToRender, options: RenderFieldElementO
   // Overflow should not apply to the label.
   const isLabel = !signature?.typedSignature;
 
+  // MX: a typed signature shrinks to fit inside its field instead of overflowing onto the page.
+  const fitted = isLabel
+    ? { fontSize, lineHeight: 1, text: textToRender, boxHeight: fieldHeight, offsetX: 0, offsetY: 0 }
+    : fitTypedSignature({
+        text: textToRender,
+        fontFamily: getSignatureFontFamily(textToRender),
+        maxFontSize: fontSize,
+        width: fieldWidth,
+        height: fieldHeight,
+      });
+
   const overflowLayout = calculateOverflowLayout({
-    overflowMode: resolveFieldOverflowMode(fieldMeta),
+    overflowMode: isLabel ? resolveFieldOverflowMode(fieldMeta) : 'crop',
     isLabel,
     textToRender,
-    fontSize,
+    fontSize: fitted.fontSize,
     fontFamily: getSignatureFontFamily(textToRender),
-    lineHeight: 1,
+    lineHeight: fitted.lineHeight,
     letterSpacing: 0,
     textAlign: 'center',
     verticalAlign: 'middle',
@@ -203,16 +215,17 @@ const createFieldSignature = (field: FieldToRender, options: RenderFieldElementO
   });
 
   fieldText.setAttrs({
-    x: overflowLayout.x,
-    y: overflowLayout.y,
+    x: overflowLayout.x + fitted.offsetX,
+    y: overflowLayout.y + (overflowLayout.height - fitted.boxHeight) / 2 + fitted.offsetY,
     verticalAlign: overflowLayout.verticalAlign,
     wrap: overflowLayout.wrap,
-    text: textToRender,
-    fontSize,
+    text: fitted.text,
+    fontSize: fitted.fontSize,
+    lineHeight: fitted.lineHeight,
     fontFamily: getSignatureFontFamily(textToRender),
     align: overflowLayout.textAlign,
     width: overflowLayout.width,
-    height: overflowLayout.height,
+    height: fitted.boxHeight,
   } satisfies Partial<Konva.TextConfig>);
 
   return { node: fieldText, isImageSignature: false, isLabel };
@@ -224,6 +237,11 @@ export const renderSignatureFieldElement = (field: FieldToRender, options: Rende
   const isFirstRender = !pageLayer.findOne(`#${field.renderId}`);
 
   const fieldGroup = upsertFieldGroup(field, options);
+
+  // MX: counts this field's renders, so a redraw waiting for a font is dropped once a newer render
+  // has drawn the field (moved, resized, signed or cleared meanwhile).
+  const renderCount = (Number(fieldGroup.getAttr('mxRenderCount')) || 0) + 1;
+  fieldGroup.setAttr('mxRenderCount', renderCount);
 
   // Clear previous children and listeners to re-render fresh.
   fieldGroup.removeChildren();
@@ -240,6 +258,26 @@ export const renderSignatureFieldElement = (field: FieldToRender, options: Rende
 
   fieldGroup.add(fieldRect);
   fieldGroup.add(fieldSignature);
+
+  // MX: a typed signature is fitted with the font's measurements. If the browser has not loaded the
+  // font yet, the fit measured a stand-in, and the page renderer only redraws once fonts arrive
+  // without measuring again, so fit and draw this field again when the font is in.
+  if (!isLabel && !isImageSignature && typeof document !== 'undefined') {
+    const font = `${fieldSignature.fontSize()}px ${getPrimaryFontFamily(fieldSignature.fontFamily())}`;
+    const text = fieldSignature.text();
+
+    if (!document.fonts.check(font, text)) {
+      void document.fonts.load(font, text).then(() => {
+        const isLatestRender = fieldGroup.getAttr('mxRenderCount') === renderCount;
+        const isStillOnPage = fieldGroup.getLayer() === pageLayer && Boolean(pageLayer.getStage());
+
+        if (isLatestRender && isStillOnPage && document.fonts.check(font, text)) {
+          renderSignatureFieldElement(field, options);
+          pageLayer.batchDraw();
+        }
+      });
+    }
+  }
 
   fieldGroup.on('transform', () => {
     const groupScaleX = fieldGroup.scaleX();
@@ -275,13 +313,36 @@ export const renderSignatureFieldElement = (field: FieldToRender, options: Rende
     if (!isImageSignature) {
       const fieldMeta = field.fieldMeta as TSignatureFieldMeta | undefined;
 
+      const typedSignature = isLabel ? null : field.signature?.typedSignature;
+      let offsetX = 0;
+      let offsetY = 0;
+      let boxHeight = rectHeight;
+
+      // MX: refit from the name as typed, since the drawn text carries the old size's line breaks.
+      if (typedSignature) {
+        const fitted = fitTypedSignature({
+          text: typedSignature,
+          fontFamily: getSignatureFontFamily(typedSignature),
+          maxFontSize: field.fieldMeta?.fontSize || DEFAULT_SIGNATURE_TEXT_FONT_SIZE,
+          width: rectWidth,
+          height: rectHeight,
+        });
+
+        fieldSignature.text(fitted.text);
+        fieldSignature.fontSize(fitted.fontSize);
+        fieldSignature.lineHeight(fitted.lineHeight);
+        offsetX = fitted.offsetX;
+        offsetY = fitted.offsetY;
+        boxHeight = fitted.boxHeight;
+      }
+
       const newOverflowLayout = calculateOverflowLayout({
-        overflowMode: resolveFieldOverflowMode(fieldMeta),
+        overflowMode: isLabel ? resolveFieldOverflowMode(fieldMeta) : 'crop',
         isLabel,
         textToRender: fieldSignature.text(),
         fontSize: fieldSignature.fontSize(),
         fontFamily: getSignatureFontFamily(fieldSignature.text()),
-        lineHeight: 1,
+        lineHeight: fieldSignature.lineHeight(),
         letterSpacing: 0,
         textAlign: 'center',
         verticalAlign: 'middle',
@@ -295,10 +356,10 @@ export const renderSignatureFieldElement = (field: FieldToRender, options: Rende
         pageHeight,
       });
 
-      fieldSignature.x(newOverflowLayout.x);
-      fieldSignature.y(newOverflowLayout.y);
+      fieldSignature.x(newOverflowLayout.x + offsetX);
+      fieldSignature.y(newOverflowLayout.y + (newOverflowLayout.height - boxHeight) / 2 + offsetY);
       fieldSignature.width(newOverflowLayout.width);
-      fieldSignature.height(newOverflowLayout.height);
+      fieldSignature.height(boxHeight);
       fieldSignature.wrap(newOverflowLayout.wrap);
       fieldSignature.verticalAlign(newOverflowLayout.verticalAlign);
     } else {
