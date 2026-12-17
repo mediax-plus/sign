@@ -375,6 +375,24 @@ const completedMail = async (document, person, since) =>
     timeout: 180_000,
   });
 
+/**
+ * What pdfsig says about the app's own seal, the first signature in the file. The second one is the
+ * outside time stamp, which this version of the tool cannot read and answers with an error code.
+ */
+const readSeal = (file) => {
+  let text = '';
+
+  try {
+    text = run('pdfsig', ['-nocert', file], { stdio: ['ignore', 'pipe', 'pipe'] });
+  } catch (error) {
+    text = String(error.stdout ?? '');
+  }
+
+  const [, seal = 'no signature found'] = text.split(/Signature #\d+:/);
+
+  return { seal, count: text.split(/Signature #\d+:/).length - 1 };
+};
+
 /** Checks the sealed PDF a signer receives: the seal, what was drawn where, and the wording. */
 const checkSealed = async (label, document, mail) => {
   const [attachment] = mail.attachments;
@@ -384,20 +402,23 @@ const checkSealed = async (label, document, mail) => {
   fs.writeFileSync(file, attachmentBytes(attachment));
   check(`${label}: the attachment is named after the title`, attachment.filename === `${document.title}.pdf`);
 
-  const seal = run('pdfsig', ['-nocert', file]);
-  check(`${label}: the seal is valid`, /Signature is Valid/.test(seal) && !/not valid|invalid|mismatch/i.test(seal));
+  const { seal, count } = readSeal(file);
+  check(
+    `${label}: the seal is valid, with a time stamp after it`,
+    /Signature is Valid/.test(seal) && /Common Name: Test Seal/.test(seal) && count === 2,
+    `${/Signature Validation: (.*)/.exec(seal)?.[1]} ${count} signatures`,
+  );
 
   const broken = Buffer.from(attachmentBytes(attachment));
   broken[Math.floor(broken.length / 3)] ^= 1;
   fs.writeFileSync(path.join(work, 'broken.pdf'), broken);
 
-  let brokenSeal = '';
-  try {
-    brokenSeal = run('pdfsig', ['-nocert', path.join(work, 'broken.pdf')], { stdio: ['ignore', 'pipe', 'pipe'] });
-  } catch (error) {
-    brokenSeal = `refused: ${error.message.slice(0, 80)}`;
-  }
-  check(`${label}: one changed byte breaks the seal`, !/Signature is Valid/.test(brokenSeal));
+  const broke = readSeal(path.join(work, 'broken.pdf')).seal;
+  check(
+    `${label}: one changed byte breaks the seal`,
+    !/Signature is Valid/.test(broke),
+    /Signature Validation: (.*)/.exec(broke)?.[1] ?? broke,
+  );
 
   const text = run('pdftotext', [file, '-']);
   check(`${label}: Documenso is not named in the sealed PDF`, !/documenso/i.test(text));
@@ -667,6 +688,21 @@ const crowd = async ({ seconds, visitors, addresses }) => {
 
 // ---------------------------------------------------------------------------------------------- run
 
+/** Runs one part; when it stops, that is a failed check and the next part still runs. */
+const part = async (name, action) => {
+  step(name);
+
+  try {
+    return await action();
+  } catch (error) {
+    check(`"${name}" ran to its end`, false, error.message.split('\n')[0].slice(0, 300));
+    console.error(error.stack?.split('\n').slice(0, 6).join('\n'));
+    await picture(ownerPage, `stopped-owner-${results.length}`).catch(() => {});
+
+    return null;
+  }
+};
+
 const main = async () => {
   await mailbox.listen(8025);
 
@@ -812,17 +848,18 @@ const main = async () => {
 
   await photograph('this', { done: before.document, half, draft });
 
-  step('A document sent by the earlier release is finished on this one');
-  const halfSince = Date.now();
-  await sign(half, second);
-  await checkSealed('sent before the update, finished after it', half, await completedMail(half, first, halfSince));
+  await part('A document sent by the earlier release is finished on this one', async () => {
+    const halfSince = Date.now();
+
+    await sign(half, second);
+    await checkSealed('sent before the update, finished after it', half, await completedMail(half, first, halfSince));
+  });
 
   step('A whole document on this release');
   meter.phase = 'this release, two signers';
   const after = await wholeLife('this release', { pictures: 'this' });
 
-  console.log('     Pictures, earlier release against this one:');
-  await comparePhotographs('earlier', 'this');
+  await part('Pictures, earlier release against this one', async () => await comparePhotographs('earlier', 'this'));
 
   const sorted = (mails) => mails.map(plainMail).sort();
   const [mailsBefore, mailsAfter] = [sorted(before.mails), sorted(after.mails)];
@@ -840,66 +877,58 @@ const main = async () => {
     after.mails.filter(({ to }) => to[0] !== owner.email).every((mail) => [mail.reply_to].flat().includes(owner.email)),
   );
 
-  step('The same from the pages: upload, fields, send');
-  const pagesSince = Date.now();
-  await ownerPage.goto(`${front}/t/${team}/documents`);
-  await ready(ownerPage, '[data-testid="document-upload-input"]');
-  await ownerPage.getByTestId('document-upload-input').first().setInputFiles({
-    name: 'Uploaded agreement.pdf',
-    mimeType: 'application/pdf',
-    buffer: samplePdf,
+  const uploaded = await part('The same from the pages: upload, fields, send', async () => {
+    const pagesSince = Date.now();
+    await ownerPage.goto(`${front}/t/${team}/documents`);
+    await ready(ownerPage, '[data-testid="document-upload-input"]');
+    await ownerPage.getByTestId('document-upload-input').first().setInputFiles({
+      name: 'Uploaded agreement.pdf',
+      mimeType: 'application/pdf',
+      buffer: samplePdf,
+    });
+    await ownerPage.waitForURL(/\/documents\/envelope_[^/]+\/edit/);
+    await ready(ownerPage, '[data-testid="signer-email-input"]');
+    await ownerPage.getByTestId('signer-email-input').first().fill(second.email);
+    await ownerPage.locator('input[placeholder^="Recipient "]').first().fill(second.name);
+    await sleep(1500);
+    await ownerPage.getByTestId('envelope-editor-step-addFields').first().click();
+    await ownerPage.getByText('Selected Recipient').waitFor();
+
+    const editorCanvas = ownerPage.locator('.konva-container canvas').first();
+    await editorCanvas.waitFor();
+    await ownerPage.getByRole('button', { name: 'Signature', exact: true }).click();
+    await editorCanvas.click({ position: { x: 200, y: 320 } });
+    await ownerPage.getByText('1 Field', { exact: true }).first().waitFor();
+    await picture(ownerPage, 'this/editor-fields');
+    await sleep(1500);
+    await ownerPage.getByTestId('envelope-editor-step-upload').first().click();
+    await ownerPage.locator('button[title="Send Envelope"]').click();
+    await ownerPage.getByRole('heading', { name: 'Send Document' }).waitFor();
+    await ownerPage.locator('input[name="meta.subject"]').fill('Please sign: Uploaded agreement');
+    await ownerPage.locator('textarea[name="meta.message"]').fill('Please sign this invented agreement.');
+    await picture(ownerPage, 'this/send-dialog');
+    await ownerPage.getByRole('button', { name: 'Send', exact: true }).click();
+
+    const uploadedMail = await mailbox.wait('please sign', {
+      to: second.email,
+      subject: 'Please sign: Uploaded agreement',
+      since: pagesSince,
+    });
+    const uploadedId = copy.sql(`SELECT id FROM "Envelope" WHERE title = 'Uploaded agreement'`);
+    check('the title drops ".pdf"', uploadedId.startsWith('envelope_'), uploadedId);
+
+    const uploaded = {
+      id: uploadedId,
+      title: 'Uploaded agreement',
+      pdf: samplePdf,
+      links: { [second.email]: /https:\/\/sign\.localhost\/sign\/[\w-]+/.exec(uploadedMail.html)?.[0] },
+      envelope: await api('GET', `envelope/${uploadedId}`),
+    };
+    await sign(uploaded, second, { typed: 'Per Test' });
+    await checkSealed('uploaded on the pages', uploaded, await completedMail(uploaded, second, pagesSince));
+
+    return uploaded;
   });
-  await ownerPage.waitForURL(/\/documents\/envelope_[^/]+\/edit/);
-  await ready(ownerPage, '[data-testid="signer-email-input"]');
-  await ownerPage.getByTestId('signer-email-input').first().fill(second.email);
-  await ownerPage.locator('input[placeholder^="Recipient "]').first().fill(second.name);
-  await sleep(1500);
-  await ownerPage.getByTestId('envelope-editor-step-addFields').first().click();
-  await ownerPage.getByText('Selected Recipient').waitFor();
-
-  const editorCanvas = ownerPage.locator('.konva-container canvas').first();
-  await editorCanvas.waitFor();
-  await ownerPage.getByRole('button', { name: 'Signature', exact: true }).click();
-  await editorCanvas.click({ position: { x: 200, y: 320 } });
-  await ownerPage.getByText('1 Field', { exact: true }).first().waitFor();
-  await picture(ownerPage, 'this/editor-fields');
-  await sleep(1500);
-  await ownerPage.getByTestId('envelope-editor-step-upload').first().click();
-  await ownerPage.locator('button[title="Send Envelope"]').click();
-  await ownerPage.getByRole('heading', { name: 'Send Document' }).waitFor();
-  await ownerPage.locator('input[name="meta.subject"]').fill('Please sign: Uploaded agreement');
-  await ownerPage.locator('textarea[name="meta.message"]').fill('Please sign this invented agreement.');
-  await picture(ownerPage, 'this/send-dialog');
-  await ownerPage.getByRole('button', { name: 'Send', exact: true }).click();
-
-  const uploadedMail = await mailbox.wait('please sign', {
-    to: second.email,
-    subject: 'Please sign: Uploaded agreement',
-    since: pagesSince,
-  });
-  const uploadedId = copy.sql(`SELECT id FROM "Envelope" WHERE title = 'Uploaded agreement'`);
-  check('the title drops ".pdf"', uploadedId.startsWith('envelope_'), uploadedId);
-
-  const uploaded = {
-    id: uploadedId,
-    title: 'Uploaded agreement',
-    pdf: samplePdf,
-    links: { [second.email]: /https:\/\/sign\.localhost\/sign\/[\w-]+/.exec(uploadedMail.html)?.[0] },
-    envelope: await api('GET', `envelope/${uploadedId}`),
-  };
-  await sign(uploaded, second, { typed: 'Per Test' });
-  await checkSealed('uploaded on the pages', uploaded, await completedMail(uploaded, second, pagesSince));
-
-  step('Reminders, a refusal and a withdrawn document');
-  const otherSince = Date.now();
-  const waitingPerson = waiting.envelope.recipients.find(({ email }) => email === second.email);
-  await api('POST', 'envelope/redistribute', { envelopeId: waiting.id, recipients: [waitingPerson.id] });
-  await mailbox.wait('reminder sent by hand', {
-    to: second.email,
-    subject: 'Reminder: Please sign: Agreement that waits',
-    since: otherSince,
-  });
-  check('a reminder sent by hand arrives', true);
 
   // The app looks for due reminders every quarter of an hour; this one is made due now.
   const automaticSince = Date.now();
@@ -907,176 +936,197 @@ const main = async () => {
     `UPDATE "Recipient" SET "nextReminderAt" = now() - interval '1 minute' WHERE id = ${Number(waiting.envelope.recipients.find(({ email }) => email === first.email).id)}`,
   );
 
-  const refused = await createDocument({ title: 'Refused agreement' });
-  await asVisitor(async (page) => {
-    await openSigning(page, refused.links[second.email]);
-    await page.getByRole('button', { name: 'Reject Document' }).first().click();
-    await page.getByRole('dialog').locator('textarea').fill('The invented price is wrong.');
-    await page.getByRole('dialog').getByRole('button', { name: 'Reject Document' }).click();
-    await page.waitForURL('**/rejected');
-    await picture(page, 'this/after-rejecting');
+  const refused = await part('Reminders, a refusal and a withdrawn document', async () => {
+    const otherSince = Date.now();
+    const waitingPerson = waiting.envelope.recipients.find(({ email }) => email === second.email);
+    await api('POST', 'envelope/redistribute', { envelopeId: waiting.id, recipients: [waitingPerson.id] });
+    await mailbox.wait('reminder sent by hand', {
+      to: second.email,
+      subject: 'Reminder: Please sign: Agreement that waits',
+      since: otherSince,
+    });
+    check('a reminder sent by hand arrives', true);
+
+    const refused = await createDocument({ title: 'Refused agreement' });
+    await asVisitor(async (page) => {
+      await openSigning(page, refused.links[second.email]);
+      await page.getByRole('button', { name: 'Reject Document' }).first().click();
+      await page.getByRole('dialog').locator('textarea').fill('The invented price is wrong.');
+      await page.getByRole('dialog').getByRole('button', { name: 'Reject Document' }).click();
+      await page.waitForURL('**/rejected');
+      await picture(page, 'this/after-rejecting');
+    });
+    await mailbox.wait('rejected', { to: owner.email, subject: /Rejected by Per Test/, since: otherSince });
+    await mailbox.wait('rejection confirmed', { to: second.email, subject: /Rejection Confirmed/, since: otherSince });
+    check('a refusal reaches the owner and is confirmed to the signer', true);
+
+    const withdrawn = await createDocument({ title: 'Withdrawn agreement' });
+    await api('POST', 'envelope/delete', { envelopeId: withdrawn.id });
+    await mailbox.wait('cancelled', { to: first.email, subject: /Cancelled/, since: otherSince });
+    const withdrawnPage = await fetch(withdrawn.links[first.email].replace(front, copy.direct));
+    check('a withdrawn document no longer opens for signing', withdrawnPage.status === 404, withdrawnPage.status);
+    await checkMails('reminders, refusal, withdrawal', mailbox.since(otherSince));
+
+    return refused;
   });
-  await mailbox.wait('rejected', { to: owner.email, subject: /Rejected by Per Test/, since: otherSince });
-  await mailbox.wait('rejection confirmed', { to: second.email, subject: /Rejection Confirmed/, since: otherSince });
-  check('a refusal reaches the owner and is confirmed to the signer', true);
 
-  const withdrawn = await createDocument({ title: 'Withdrawn agreement' });
-  await api('POST', 'envelope/delete', { envelopeId: withdrawn.id });
-  await mailbox.wait('cancelled', { to: first.email, subject: /Cancelled/, since: otherSince });
-  const withdrawnPage = await fetch(withdrawn.links[first.email].replace(front, copy.direct));
-  check('a withdrawn document no longer opens for signing', withdrawnPage.status === 404, withdrawnPage.status);
-  await checkMails('reminders, refusal, withdrawal', mailbox.since(otherSince));
-
-  step('Two-step sign-in with the secret stored by the earlier release');
-  await ownerPage.goto(`${front}/t/${team}/documents`);
-  await post(ownerPage, '/api/auth/signout');
-  await ownerContext.clearCookies();
-  await signIn(ownerPage);
-  check('the owner can sign in with a one-time code', !ownerPage.url().includes('/signin'), ownerPage.url());
-
-  const savedAgain = await (async () => {
+  await part('Two-step sign-in with the secret stored by the earlier release', async () => {
     await ownerPage.goto(`${front}/t/${team}/documents`);
+    await post(ownerPage, '/api/auth/signout');
+    await ownerContext.clearCookies();
+    await signIn(ownerPage);
+    check('the owner can sign in with a one-time code', !ownerPage.url().includes('/signin'), ownerPage.url());
 
-    return await call('organisation.settings.update', look);
-  })();
-  check('our page styles are still accepted whole', (savedAgain?.cssWarnings ?? []).length === 0);
+    const savedAgain = await (async () => {
+      await ownerPage.goto(`${front}/t/${team}/documents`);
 
-  step('The largest document the app takes');
-  meter.phase = 'this release, 19 MB document, no limits';
-  const largePdf = makePdf({ title: 'Large agreement', pages: 6, pictureMegabytes: 3.15 });
-  console.log(`     ${(largePdf.length / 1024 / 1024).toFixed(1)} MB`);
-  const largeSince = Date.now();
-  const large = await createDocument({ title: 'Large agreement', pdf: largePdf, people: [twoSigners[1]] });
-  await sign(large, second);
-  await completedMail(large, second, largeSince);
-  check('a 19 MB document is signed and sealed', true, `${Math.round((Date.now() - largeSince) / 1000)} s`);
-  meter.phase = 'this release, after the large document';
-
-  await mailbox.wait('automatic reminder', {
-    to: first.email,
-    subject: 'Reminder: Please sign: Agreement that waits',
-    since: automaticSince,
-    timeout: 17 * 60_000,
+      return await call('organisation.settings.update', look);
+    })();
+    check('our page styles are still accepted whole', (savedAgain?.cssWarnings ?? []).length === 0);
   });
-  check('the automatic reminder arrives', true, `${Math.round((Date.now() - automaticSince) / 1000)} s`);
-  check('no reminder was sent twice', mailbox.since(reminderSince).filter(({ subject, to }) => subject.startsWith('Reminder: ') && to[0] === first.email).length === 1);
+
+  const largePdf = makePdf({ title: 'Large agreement', pages: 6, pictureMegabytes: 3.15 });
+
+  await part('The largest document the app takes', async () => {
+    meter.phase = 'this release, 19 MB document, no limits';
+    console.log(`     ${(largePdf.length / 1024 / 1024).toFixed(1)} MB`);
+    const largeSince = Date.now();
+    const large = await createDocument({ title: 'Large agreement', pdf: largePdf, people: [twoSigners[1]] });
+    await sign(large, second);
+    await completedMail(large, second, largeSince);
+    check('a 19 MB document is signed and sealed', true, `${Math.round((Date.now() - largeSince) / 1000)} s`);
+    meter.phase = 'this release, after the large document';
+  });
+
+  await part('The automatic reminder', async () => {
+    await mailbox.wait('automatic reminder', {
+      to: first.email,
+      subject: 'Reminder: Please sign: Agreement that waits',
+      since: automaticSince,
+      timeout: 17 * 60_000,
+    });
+    check('the automatic reminder arrives', true, `${Math.round((Date.now() - automaticSince) / 1000)} s`);
+    check('no reminder was sent twice', mailbox.since(reminderSince).filter(({ subject, to }) => subject.startsWith('Reminder: ') && to[0] === first.email).length === 1);
+  });
 
   // ------------------------------------------------------------------------------------------- back
-  step('Back to the earlier release on the changed database');
-  const backHalf = await createDocument({ title: 'Agreement across the step back' });
-  await sign(backHalf, first);
+  await part('Back to the earlier release on the changed database', async () => {
+    const backHalf = await createDocument({ title: 'Agreement across the step back' });
+    await sign(backHalf, first);
 
-  await copy.up({ TEST_APP_IMAGE: earlier });
-  meter.refresh();
-  meter.phase = 'earlier release again';
-  await checkVersion('back on the earlier release', earlier);
+    await copy.up({ TEST_APP_IMAGE: earlier });
+    meter.refresh();
+    meter.phase = 'earlier release again';
+    await checkVersion('back on the earlier release', earlier);
 
-  const opened = [];
-  for (const document of [before.document, half, after.document, uploaded, waiting, refused, backHalf]) {
-    await ownerPage.goto(`${front}/t/${team}/documents/${document.id}`);
-    const isShown = await ownerPage
-      .getByRole('heading', { name: document.title })
-      .first()
-      .waitFor({ timeout: 15_000 })
-      .then(() => true)
-      .catch(() => false);
-    const history = await ownerPage.goto(`${front}/t/${team}/documents/${document.id}/logs`);
+    const opened = [];
+    for (const document of [before.document, half, after.document, uploaded, waiting, refused, backHalf].filter(Boolean)) {
+      await ownerPage.goto(`${front}/t/${team}/documents/${document.id}`);
+      const isShown = await ownerPage
+        .getByRole('heading', { name: document.title })
+        .first()
+        .waitFor({ timeout: 15_000 })
+        .then(() => true)
+        .catch(() => false);
+      const history = await ownerPage.goto(`${front}/t/${team}/documents/${document.id}/logs`);
 
-    opened.push(`${document.title}: ${isShown && history.status() === 200 ? 'opens' : 'DOES NOT OPEN'}`);
-  }
-  check(
-    'every document made on either release opens, with its history',
-    opened.every((line) => line.endsWith(': opens')),
-    opened.join('; '),
-  );
+      opened.push(`${document.title}: ${isShown && history.status() === 200 ? 'opens' : 'DOES NOT OPEN'}`);
+    }
+    check(
+      'every document made on either release opens, with its history',
+      opened.every((line) => line.endsWith(': opens')),
+      opened.join('; '),
+    );
 
-  const backSince = Date.now();
-  await sign(backHalf, second);
-  await checkSealed('started after the update, finished after the step back', backHalf, await completedMail(backHalf, first, backSince));
-  await wholeLife('earlier release again');
+    const backSince = Date.now();
+    await sign(backHalf, second);
+    await checkSealed('started after the update, finished after the step back', backHalf, await completedMail(backHalf, first, backSince));
+    await wholeLife('earlier release again');
+  });
 
   // ------------------------------------------------------------------------------------ with limits
-  step('This release again, with limits');
-  await copy.up({
-    TEST_APP_IMAGE: current,
-    TEST_APP_MEMORY: process.env.LIMIT_APP_MEMORY,
-    TEST_APP_CPUS: process.env.LIMIT_APP_CPUS,
-    TEST_DB_MEMORY: process.env.LIMIT_DB_MEMORY,
-    TEST_DB_CPUS: process.env.LIMIT_DB_CPUS,
-  });
-  meter.refresh();
-  meter.phase = 'with limits, 19 MB document';
+  await part('This release again, with limits', async () => {
+    await copy.up({
+      TEST_APP_IMAGE: current,
+      TEST_APP_MEMORY: process.env.LIMIT_APP_MEMORY,
+      TEST_APP_CPUS: process.env.LIMIT_APP_CPUS,
+      TEST_DB_MEMORY: process.env.LIMIT_DB_MEMORY,
+      TEST_DB_CPUS: process.env.LIMIT_DB_CPUS,
+    });
+    meter.refresh();
+    meter.phase = 'with limits, 19 MB document';
 
-  const { services } = JSON.parse(copy.compose('config', '--format', 'json'));
-  const planned = (variable) => [
-    Number.parseInt(process.env[`LIMIT_${variable}_MEMORY`], 10) * 1024 * 1024,
-    Number(process.env[`LIMIT_${variable}_CPUS`]),
-  ];
+    const { services } = JSON.parse(copy.compose('config', '--format', 'json'));
+    const planned = (variable) => [
+      Number.parseInt(process.env[`LIMIT_${variable}_MEMORY`], 10) * 1024 * 1024,
+      Number(process.env[`LIMIT_${variable}_CPUS`]),
+    ];
 
-  for (const [service, variable] of [
-    ['app', 'APP'],
-    ['database', 'DB'],
-  ]) {
-    const { mem_limit: memory, memswap_limit: withSwap, cpus, cpu_shares: shares } = services[service];
-    const inForce = copy
-      .inspect(service, '{{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} {{.HostConfig.NanoCpus}} {{.HostConfig.CpuShares}}')
-      .split(' ')
-      .map(Number);
-    const [bytes, cores] = planned(variable);
+    for (const [service, variable] of [
+      ['app', 'APP'],
+      ['database', 'DB'],
+    ]) {
+      const { mem_limit: memory, memswap_limit: withSwap, cpus, cpu_shares: shares } = services[service];
+      const inForce = copy
+        .inspect(service, '{{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} {{.HostConfig.NanoCpus}} {{.HostConfig.CpuShares}}')
+        .split(' ')
+        .map(Number);
+      const [bytes, cores] = planned(variable);
 
+      check(
+        `the ${service} container runs with the planned limits`,
+        [bytes, bytes, cores * 1e9, 512].every((value, index) => inForce[index] === value) &&
+          [bytes, bytes, cores, 512].every((value, index) => Number([memory, withSwap, cpus, shares][index]) === value),
+        `in force ${inForce.join(' ')}; read by docker compose ${JSON.stringify([memory, withSwap, cpus, shares])}`,
+      );
+    }
+
+    await checkVersion('with limits', current, { node: nodeVersion });
+
+    const limitedSince = Date.now();
+    const limited = await createDocument({ title: 'Large agreement again', pdf: largePdf, people: [twoSigners[1]] });
+    await sign(limited, second);
+    await completedMail(limited, second, limitedSince);
+    check('a 19 MB document is signed and sealed within the limits', true, `${Math.round((Date.now() - limitedSince) / 1000)} s`);
+
+    meter.phase = 'with limits, crowd';
+    const started = [copy.inspect('app', '{{.State.StartedAt}}'), copy.inspect('database', '{{.State.StartedAt}}')].join();
+    let slowestHealth = 0;
+    const healthTimer = setInterval(async () => {
+      const asked = Date.now();
+
+      await fetch(`${copy.direct}/api/health`).catch(() => null);
+      slowestHealth = Math.max(slowestHealth, Date.now() - asked);
+    }, 2000);
+    const tally = await crowd({
+      seconds: 60,
+      visitors: 120,
+      addresses: ['/signin', waiting.links[first.email].replace(front, ''), '/articles/signature-disclosure'],
+    });
+    clearInterval(healthTimer);
+    // A kept-open connection can close just as it is used again, so one in a hundred may fail.
     check(
-      `the ${service} container runs with the planned limits`,
-      [bytes, bytes, cores * 1e9, 512].every((value, index) => inForce[index] === value) &&
-        [bytes, bytes, cores, 512].every((value, index) => Number([memory, withSwap, cpus, shares][index]) === value),
-      `in force ${inForce.join(' ')}; read by docker compose ${JSON.stringify([memory, withSwap, cpus, shares])}`,
+      'a crowd is served within the limits',
+      tally.answered >= 200 && tally.hungUp >= 50 && tally.failed * 100 <= tally.answered,
+      `${tally.answered} pages answered, ${tally.hungUp} visitors hung up, ${tally.failed} failed, slowest health answer ${slowestHealth} ms`,
     );
-  }
+    meter.phase = 'with limits, after the crowd';
 
-  await checkVersion('with limits', current, { node: nodeVersion });
+    const quiet = Date.now();
+    await until('the app to be quick again', async () => {
+      const asked = Date.now();
 
-  const limitedSince = Date.now();
-  const limited = await createDocument({ title: 'Large agreement again', pdf: largePdf, people: [twoSigners[1]] });
-  await sign(limited, second);
-  await completedMail(limited, second, limitedSince);
-  check('a 19 MB document is signed and sealed within the limits', true, `${Math.round((Date.now() - limitedSince) / 1000)} s`);
-
-  meter.phase = 'with limits, crowd';
-  const started = [copy.inspect('app', '{{.State.StartedAt}}'), copy.inspect('database', '{{.State.StartedAt}}')].join();
-  let slowestHealth = 0;
-  const healthTimer = setInterval(async () => {
-    const asked = Date.now();
-
-    await fetch(`${copy.direct}/api/health`).catch(() => null);
-    slowestHealth = Math.max(slowestHealth, Date.now() - asked);
-  }, 2000);
-  const tally = await crowd({
-    seconds: 60,
-    visitors: 120,
-    addresses: ['/signin', waiting.links[first.email].replace(front, ''), '/articles/signature-disclosure'],
+      return (await fetch(`${copy.direct}/api/health`)).ok && Date.now() - asked < 500;
+    });
+    check('the app answers quickly again after a crowd', true, `${Date.now() - quiet} ms`);
+    check(
+      'neither container stopped or ran out of memory',
+      [copy.inspect('app', '{{.State.StartedAt}}'), copy.inspect('database', '{{.State.StartedAt}}')].join() === started &&
+        copy.inspect('app', '{{.RestartCount}} {{.State.OOMKilled}}') === '0 false' &&
+        copy.inspect('database', '{{.RestartCount}} {{.State.OOMKilled}}') === '0 false',
+    );
+    await wholeLife('with limits, after the crowd');
   });
-  clearInterval(healthTimer);
-  // A kept-open connection can close just as it is used again, so one in a hundred may fail.
-  check(
-    'a crowd is served within the limits',
-    tally.answered >= 200 && tally.hungUp >= 50 && tally.failed * 100 <= tally.answered,
-    `${tally.answered} pages answered, ${tally.hungUp} visitors hung up, ${tally.failed} failed, slowest health answer ${slowestHealth} ms`,
-  );
-  meter.phase = 'with limits, after the crowd';
-
-  const quiet = Date.now();
-  await until('the app to be quick again', async () => {
-    const asked = Date.now();
-
-    return (await fetch(`${copy.direct}/api/health`)).ok && Date.now() - asked < 500;
-  });
-  check('the app answers quickly again after a crowd', true, `${Date.now() - quiet} ms`);
-  check(
-    'neither container stopped or ran out of memory',
-    [copy.inspect('app', '{{.State.StartedAt}}'), copy.inspect('database', '{{.State.StartedAt}}')].join() === started &&
-      copy.inspect('app', '{{.RestartCount}} {{.State.OOMKilled}}') === '0 false' &&
-      copy.inspect('database', '{{.RestartCount}} {{.State.OOMKilled}}') === '0 false',
-  );
-  await wholeLife('with limits, after the crowd');
 };
 
 let stopped = null;
@@ -1112,9 +1162,9 @@ try {
     '',
     ...failed.map(({ name, detail }) => `- FAILED: ${name}${detail ? ` (${detail})` : ''}`),
     '',
-    '| Phase | Container | Memory in use, highest (MB) | Of it the program itself (MB) | Processor cores, highest |',
+    '| Phase | Container | Memory in use, highest (MB) | Of it what cannot be given back (MB) | Processor cores, highest |',
     '|---|---|---|---|---|',
-    ...table.map((row) => `| ${row.phase} | ${row.service} | ${row.usedMb} | ${row.anonymousMb} | ${row.cores} |`),
+    ...table.map((row) => `| ${row.phase} | ${row.service} | ${row.usedMb} | ${row.programMb} | ${row.cores} |`),
     '',
     ...results.map(({ ok, name, detail }) => `- ${ok ? 'ok' : 'FAILED'}: ${name}${detail ? ` (${detail})` : ''}`),
   ].join('\n');

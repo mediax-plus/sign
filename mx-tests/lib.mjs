@@ -342,7 +342,8 @@ export const comparePictures = async (page, fileA, fileB, inside = []) =>
 
 /**
  * Reads each container's memory and processor use twice a second from the kernel's own counters.
- * `used` is what Docker shows: memory without the file cache the kernel can drop at any time.
+ * `used` is what Docker shows: memory without the file cache the kernel can drop at any time. `program`
+ * is the part of it that cannot be given back.
  */
 export class Meter {
   phases = {};
@@ -385,10 +386,10 @@ export class Meter {
         );
         const now = Date.now();
         const before = this.last[service];
-        const entry = ((this.phases[this.phase] ??= {})[service] ??= { used: 0, anonymous: 0, cores: 0 });
+        const entry = ((this.phases[this.phase] ??= {})[service] ??= { used: 0, program: 0, cores: 0 });
 
         entry.used = Math.max(entry.used, (current - value('inactive_file')) / 1024 / 1024);
-        entry.anonymous = Math.max(entry.anonymous, value('anon') / 1024 / 1024);
+        entry.program = Math.max(entry.program, (value('anon') + value('shmem')) / 1024 / 1024);
 
         if (before && now > before.now && busy >= before.busy) {
           entry.cores = Math.max(entry.cores, (busy - before.busy) / 1000 / (now - before.now));
@@ -403,11 +404,11 @@ export class Meter {
 
   table() {
     return Object.entries(this.phases).flatMap(([phase, services]) =>
-      Object.entries(services).map(([service, { used, anonymous, cores }]) => ({
+      Object.entries(services).map(([service, { used, program, cores }]) => ({
         phase,
         service,
         usedMb: Math.round(used),
-        anonymousMb: Math.round(anonymous),
+        programMb: Math.round(program),
         cores: Number(cores.toFixed(2)),
       })),
     );
