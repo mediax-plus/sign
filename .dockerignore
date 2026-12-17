@@ -34,3 +34,6 @@ yarn-error.log*
 
 # vercel
 .vercel
+
+# MX: the test copy is not part of the image.
+mx-tests

@@ -1,0 +1,89 @@
+# A throwaway copy of the signing app for mx-tests/run.mjs. Every secret is made anew for each run and
+# used nowhere else. The front service gives the copy an https address with a certificate of its own.
+name: mxtest
+
+services:
+  database:
+    image: docker.io/library/postgres:15-alpine@sha256:23799e521dee9265a8b388ecf3bc0f1eaa34b95be67f5a76af4f8f6adb44c720
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: documenso
+      POSTGRES_PASSWORD: ${TEST_DB_PASSWORD}
+      POSTGRES_DB: documenso
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U documenso -d documenso']
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    networks:
+      - internal
+    mem_limit: ${TEST_DB_MEMORY:-0}
+    memswap_limit: ${TEST_DB_MEMORY:-0}
+    cpus: ${TEST_DB_CPUS:-0}
+    cpu_shares: 512
+
+  app:
+    image: ${TEST_APP_IMAGE}
+    restart: unless-stopped
+    depends_on:
+      database:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: '3000'
+      NEXTAUTH_SECRET: ${TEST_AUTH_SECRET}
+      NEXT_PRIVATE_ENCRYPTION_KEY: ${TEST_ENCRYPTION_KEY}
+      NEXT_PRIVATE_ENCRYPTION_SECONDARY_KEY: ${TEST_ENCRYPTION_KEY_2}
+      NEXT_PUBLIC_WEBAPP_URL: https://sign.localhost
+      NEXT_PRIVATE_INTERNAL_WEBAPP_URL: http://localhost:3000
+      NEXT_PRIVATE_DATABASE_URL: postgresql://documenso:${TEST_DB_PASSWORD}@database:5432/documenso
+      NEXT_PRIVATE_DIRECT_DATABASE_URL: postgresql://documenso:${TEST_DB_PASSWORD}@database:5432/documenso
+      NEXT_PUBLIC_UPLOAD_TRANSPORT: database
+      # Mails go through the Resend client to a stand-in inside the test, never to a real inbox.
+      NEXT_PRIVATE_SMTP_TRANSPORT: resend
+      NEXT_PRIVATE_RESEND_API_KEY: re_test_stand_in
+      RESEND_BASE_URL: http://host.docker.internal:8025
+      NEXT_PRIVATE_SMTP_FROM_NAME: Test Sender
+      NEXT_PRIVATE_SMTP_FROM_ADDRESS: sign@mx-test.example
+      NEXT_PRIVATE_ALLOWED_SIGNUP_DOMAINS: mx-test.example
+      NEXT_PUBLIC_DISABLE_SIGNUP: ${TEST_DISABLE_SIGNUP:-false}
+      NEXT_PRIVATE_SIGNING_TRANSPORT: local
+      NEXT_PRIVATE_SIGNING_LOCAL_FILE_PATH: /opt/documenso/cert.p12
+      NEXT_PRIVATE_SIGNING_PASSPHRASE: ${TEST_SIGNING_PASSPHRASE}
+      NEXT_PRIVATE_SIGNING_TIMESTAMP_AUTHORITY: http://timestamp.digicert.com
+      NEXT_PRIVATE_SIGNING_REASON: Sealed by the test copy
+      NEXT_PRIVATE_JOBS_PROVIDER: local
+      NEXT_PUBLIC_SUPPORT_EMAIL: help@mx-test.example
+      NEXT_PUBLIC_DOCUMENT_SIZE_UPLOAD_LIMIT: '20'
+      DOCUMENSO_DISABLE_TELEMETRY: 'true'
+      CHECKPOINT_DISABLE: '1'
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    ports:
+      - 127.0.0.1:3311:3000
+    volumes:
+      - ${TEST_WORK}/cert.p12:/opt/documenso/cert.p12:ro
+    networks:
+      - internal
+      - outside
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: ${TEST_APP_MEMORY:-0}
+    memswap_limit: ${TEST_APP_MEMORY:-0}
+    cpus: ${TEST_APP_CPUS:-0}
+    cpu_shares: 512
+
+  front:
+    image: docker.io/library/caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    command: caddy reverse-proxy --from https://sign.localhost --to app:3000 --internal-certs
+    ports:
+      - 127.0.0.1:443:443
+    networks:
+      - outside
+
+networks:
+  internal:
+    internal: true
+  outside: {}

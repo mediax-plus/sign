@@ -1,0 +1,100 @@
+name: MX test copy
+
+# Starts a throwaway copy of the signing app on GitHub's machine and takes a document through its whole
+# life there: on the release before this one, on this one with the same database, and back. Everybody
+# and everything in it is invented, and no mail leaves the machine. A push to an mx/ branch tests an
+# image built from that commit; the image workflow calls this again for the published image.
+
+on:
+  push:
+    branches:
+      - 'mx/**'
+  workflow_call:
+    inputs:
+      image:
+        description: The published image to test, by digest
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mx-test-copy-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test_copy:
+    name: Take a document through its whole life
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      # The release to come from and go back to, and the limits to try.
+      TEST_EARLIER_IMAGE: ghcr.io/mediax-plus/sign@sha256:1de2958e48b1b7b588ae2a5d224d5495373fd95ae1a3393f6e2ddbb6eb764139
+      LIMIT_APP_MEMORY: 2048m
+      LIMIT_APP_CPUS: '2.0'
+      LIMIT_DB_MEMORY: 512m
+      LIMIT_DB_CPUS: '0.5'
+      TEST_CURRENT_IMAGE: ${{ inputs.image || 'mx-sign:test' }}
+    steps:
+      - name: Name the folders
+        run: |
+          echo "TEST_DRIVER=$RUNNER_TEMP/driver" >> "$GITHUB_ENV"
+          echo "TEST_WORK=$RUNNER_TEMP/work" >> "$GITHUB_ENV"
+          echo "TEST_OUT=$RUNNER_TEMP/out" >> "$GITHUB_ENV"
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        if: ${{ !inputs.image }}
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build the image from this commit
+        if: ${{ !inputs.image }}
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./docker/Dockerfile
+          platforms: linux/amd64
+          load: true
+          tags: mx-sign:test
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install the PDF tools
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends poppler-utils
+
+      - name: Fetch the browser driver named in package-lock.json
+        run: node mx-tests/get-driver.mjs "$TEST_DRIVER"
+
+      - name: Fetch the images
+        run: |
+          docker pull -q "$TEST_EARLIER_IMAGE"
+          docker image inspect "$TEST_CURRENT_IMAGE" > /dev/null 2>&1 || docker pull -q "$TEST_CURRENT_IMAGE"
+
+      - name: Run the test
+        run: |
+          echo '127.0.0.1 sign.localhost' | sudo tee -a /etc/hosts
+          mkdir -p "$TEST_WORK" "$TEST_OUT"
+          node mx-tests/run.mjs
+
+      - name: Show the report
+        if: ${{ always() }}
+        run: cat "$TEST_OUT/report.md" >> "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Upload the pictures, mails and PDFs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-copy
+          path: ${{ runner.temp }}/out
+          if-no-files-found: warn
+          retention-days: 30

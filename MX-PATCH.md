@@ -1,11 +1,11 @@
 # Media eXperience patch
 
-This repository is Media eXperience d.o.o.'s modified copy of Documenso v2.22.0
+This repository is Media eXperience d.o.o.'s modified copy of Documenso v2.23.1
 (https://github.com/documenso/documenso), the software behind the signing service at
 sign.mediax.plus. Documenso is licensed under the GNU Affero General Public License version 3 (see
 LICENSE), and this modified copy is distributed under the same licence. The code under packages/ee
 keeps its own licence (packages/ee/LICENSE) and is not changed. The changes below are made on top of
-the v2.22.0 tag.
+the v2.23.1 tag.
 
 ## Changes
 
@@ -61,3 +61,12 @@ the v2.22.0 tag.
     with sample data on each push to an mx/ branch, or when started by hand, uploads the result as
     the email-previews artifact and runs the app's type check, which also compiles the email
     templates.
+14. Typed signatures shrink to fit their field (packages/lib/universal/field-renderer/fit-typed-signature.ts,
+    with its unit test): the largest size at which the drawn name stays inside the box, on one or more
+    lines broken only after a space or a hyphen, the same on the signing page and in the sealed PDF. The
+    Type tab of the signature dialog shrinks a long name to fit its box as well.
+15. Base image: docker/Dockerfile names one Node.js and Alpine version by digest, so every build of a
+    commit starts from the same base.
+16. Test copy: mx-tests/ and .github/workflows/mx-test-copy.yml start the app on GitHub with a throwaway
+    database, secrets, people and documents, and take a document from upload to the sealed PDF: on the
+    release before this one, on this one, and back.
