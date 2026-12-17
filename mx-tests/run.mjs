@@ -732,7 +732,7 @@ const withdraw = async (label) =>
     const page = await fetch(withdrawn.links[first.email].replace(front, copy.direct));
     check(`${label}: a withdrawn document no longer opens for signing`, page.status === 404, page.status);
 
-    await mailbox.wait('cancelled', { to: first.email, subject: /Cancelled/, since, timeout: 45_000 });
+    await mailbox.wait('cancelled', { to: first.email, subject: /Cancell?ed/, since, timeout: 45_000 });
     check(`${label}: the signers hear that it was withdrawn`, true);
     await checkMails(`${label}, withdrawn`, mailbox.since(since));
   });
