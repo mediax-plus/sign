@@ -57,6 +57,10 @@ export type FitTypedSignatureOptions = {
   width: number;
   height: number;
   minFontSize?: number;
+  /** The distance of the lines in font sizes, when it is not the one a field uses. */
+  lineHeight?: number;
+  /** The clear space above and below the letters, when it is not the one a field keeps. */
+  verticalClear?: number;
 };
 
 export type FittedTypedSignature = {
@@ -293,7 +297,8 @@ const placeInk = (layout: Layout, fontFamily: string, width: number, height: num
  */
 export const fitTypedSignature = (options: FitTypedSignatureOptions): FittedTypedSignature => {
   const { text, fontFamily, maxFontSize, width, height } = options;
-  const lineHeight = getTypedSignatureLineHeight(fontFamily);
+  const lineHeight = options.lineHeight ?? getTypedSignatureLineHeight(fontFamily);
+  const verticalClear = options.verticalClear ?? VERTICAL_CLEAR;
   const minFontSize = Math.min(options.minFontSize ?? MIN_TYPED_SIGNATURE_FONT_SIZE, maxFontSize);
 
   if (text.trim().length === 0 || width <= 0 || height <= 0) {
@@ -306,7 +311,7 @@ export const fitTypedSignature = (options: FitTypedSignatureOptions): FittedType
 
   const pieces = splitIntoPieces(text);
   const widthLimit = width * WIDTH_SHARE;
-  const heightLimit = height - 2 * Math.min(VERTICAL_CLEAR, height * MAX_VERTICAL_CLEAR_SHARE);
+  const heightLimit = height - 2 * Math.min(verticalClear, height * MAX_VERTICAL_CLEAR_SHARE);
 
   // Counted in font sizes, as Documenso's own overflow layout counts a field's lines, so the wider
   // line spacing of a sans name does not cost it a line.

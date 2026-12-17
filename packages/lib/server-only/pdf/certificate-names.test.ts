@@ -32,6 +32,7 @@ beforeAll(() => {
 });
 
 const LONG_NAME = 'Aleksandra Konstantinović-Radovanović Petrović';
+const LONG_HANDWRITTEN_NAME = 'Aleksandra Konstantinovic-Radovanovic Petrovic';
 const DOUBLE_SURNAME = 'Šćepan Đurđević-Stanković';
 
 const NAMES = [
@@ -39,7 +40,7 @@ const NAMES = [
   'Dragoslav Obradović',
   DOUBLE_SURNAME,
   LONG_NAME,
-  'Aleksandra Konstantinovic-Radovanovic Petrovic',
+  LONG_HANDWRITTEN_NAME,
   'Kovács-Szentgyörgyi Erzsébet Boglárka',
 ];
 
@@ -74,11 +75,15 @@ describe('layoutTypedSignatureBox', () => {
     expect(layoutTypedSignatureBox('Ana Lee')).toMatchObject({ fontSize: 16, height: TYPED_SIGNATURE_BOX_HEIGHTS[0] });
   });
 
-  it.each([DOUBLE_SURNAME, LONG_NAME])('grows the box until "%s" stands out from the name beside it', (name) => {
+  it.each([
+    { name: DOUBLE_SURNAME, size: 11.5 },
+    { name: LONG_NAME, size: 11.5 },
+    { name: LONG_HANDWRITTEN_NAME, size: 14 },
+  ])('grows the box until "$name" is drawn at $size or larger', ({ name, size }) => {
     const box = layoutTypedSignatureBox(name);
 
     expect(box.height).toBeGreaterThan(TYPED_SIGNATURE_BOX_HEIGHTS[0]);
-    expect(box.fontSize).toBeGreaterThanOrEqual(12);
+    expect(box.fontSize).toBeGreaterThanOrEqual(size);
   });
 
   it('does not grow the box for one long word, which a taller box would not make larger', () => {
@@ -92,6 +97,27 @@ describe('createTypedSignatureNode', () => {
 
   it.each(NAMES)('draws every line of "%s"', (name) => {
     expect(drawnLines(createTypedSignatureNode(name).node)).toEqual(layoutTypedSignatureBox(name).text.split('\n'));
+  });
+
+  it.each(NAMES)('keeps the letters of "%s" 5 clear of the frame above and below', (name) => {
+    const scale = 4;
+    const { node, height } = createTypedSignatureNode(name);
+    const canvas = node.toCanvas({ x: 0, y: 0, width: TYPED_SIGNATURE_BOX_WIDTH, height, pixelRatio: scale });
+    const pixels = canvas.getContext('2d')?.getImageData(0, 0, canvas.width, canvas.height).data ?? [];
+    const inkedRows: number[] = [];
+
+    for (let y = 0; y < canvas.height; y++) {
+      for (let x = 0; x < canvas.width; x++) {
+        if (pixels[(y * canvas.width + x) * 4 + 3] > 64) {
+          inkedRows.push(y);
+          break;
+        }
+      }
+    }
+
+    // The fit scans the letters at 64 px and this picture has 4 px per unit, so a quarter unit is noise.
+    expect(inkedRows[0] / scale).toBeGreaterThan(4.7);
+    expect(height - (inkedRows[inkedRows.length - 1] + 1) / scale).toBeGreaterThan(4.7);
   });
 
   it('cuts a text of hundreds of letters off at the box', () => {
@@ -162,6 +188,26 @@ describe('breakTextForWidth', () => {
     expect(breakEmail('aleksandra.petrovic@partner-one.example')).toEqual([
       'aleksandra.petrovic@',
       'partner-one.example',
+    ]);
+  });
+
+  it('breaks the name in an address that is wider than the column after a dot or a hyphen', () => {
+    expect(breakEmail('aleksandra.konstantinovic-radovanovic@partner-one.example')).toEqual([
+      'aleksandra.konstantinovic-',
+      'radovanovic@',
+      'partner-one.example',
+    ]);
+    expect(breakEmail('aleksandra_petrovic.konstantinovic@partner-one.example')).toEqual([
+      'aleksandra_petrovic.',
+      'konstantinovic@',
+      'partner-one.example',
+    ]);
+  });
+
+  it('breaks an address before the "@" when only that does not fit', () => {
+    expect(breakEmail('aleksandra.konstantinovich@partner-one.example')).toEqual([
+      'aleksandra.konstantinovich',
+      '@partner-one.example',
     ]);
   });
 

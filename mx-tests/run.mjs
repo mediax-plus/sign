@@ -755,7 +755,7 @@ const nameTrial = async (label, { wholeWords }) =>
     const since = Date.now();
     const people = names.map((name, index) => ({
       name,
-      email: `signer-${index + 1}@partner-names.example`,
+      email: `${name === first.name ? 'aleksandra.konstantinovic-radovanovic' : `signer-${index + 1}`}@partner-names.example`,
       fields: [{ ...signatureField(index % 2 === 0 ? 10.1 : 55.5), positionY: 64 + Math.floor(index / 2) * 7 }],
     }));
     const document = await createDocument({ title: 'Six names', people });
@@ -771,12 +771,16 @@ const nameTrial = async (label, { wholeWords }) =>
     drawPdf(file, file.replace(/\.pdf$/, ''), 150);
 
     // Every word of every name has to be found whole twice, in the name column and in the signature
-    // box, and no line may start with a hyphen.
+    // box, every word of every address once, and no line may start with a hyphen.
     const text = run('pdftotext', ['-f', '3', file, '-']);
     const wanted = new Map();
 
     for (const word of names.flatMap((name) => name.split(/[\s-]+/))) {
       wanted.set(word, (wanted.get(word) ?? 0) + 2);
+    }
+
+    for (const word of people.flatMap(({ email }) => email.split(/[.@-]+/))) {
+      wanted.set(word, (wanted.get(word) ?? 0) + 1);
     }
 
     const broken = [
@@ -785,9 +789,9 @@ const nameTrial = async (label, { wholeWords }) =>
     ];
 
     if (wholeWords) {
-      check(`${label}: the certificate page keeps every word of a name whole`, broken.length === 0, broken.join('; '));
+      check(`${label}: the certificate page keeps every word of a name and an address whole`, broken.length === 0, broken.join('; '));
     } else {
-      console.log(`     names that break inside a word: ${broken.join('; ') || 'none'}`);
+      console.log(`     words broken in two: ${broken.join('; ') || 'none'}`);
     }
   });
 

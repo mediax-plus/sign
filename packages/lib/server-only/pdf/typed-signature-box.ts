@@ -10,8 +10,17 @@ export const TYPED_SIGNATURE_BOX_HEIGHTS = [40, 52, 64];
 
 const MAX_FONT_SIZE = 16;
 
-// The certificate sets names at 10, and a signature should stand out from the name beside it.
-const WANTED_FONT_SIZE = 12;
+// The clear space the fit leaves at the sides of this box, a twentieth of its width, kept above and below too.
+const VERTICAL_CLEAR = 5;
+
+// A name smaller than this gets a taller box: the certificate sets names at 10, and a signature should
+// stand out from the name beside it. Caveat draws its small letters a third lower than Noto Sans.
+const WANTED_HANDWRITING_FONT_SIZE = 14;
+const WANTED_SANS_FONT_SIZE = 11.5;
+
+// Closer than in a field, so the lines of a name hold together inside the frame. An accented capital
+// reaches 0.94 of the size above its line and a tail 0.24 below it, so they stay apart.
+const SANS_LINE_HEIGHT = 1.25;
 
 // A taller box must earn its height: a single long word is as large in the lowest one.
 const SIZE_SHARE_WORTH_GROWING_FOR = 0.95;
@@ -23,22 +32,32 @@ const SIZE_SHARE_WORTH_GROWING_FOR = 0.95;
  */
 export const layoutTypedSignatureBox = (text: string) => {
   const fontFamily = getSignatureFontFamily(text);
+  const isHandwriting = fontFamily === 'Caveat';
+  const wantedFontSize = isHandwriting ? WANTED_HANDWRITING_FONT_SIZE : WANTED_SANS_FONT_SIZE;
 
   const layoutIn = (height: number) => ({
     height,
     fontFamily,
-    ...fitTypedSignature({ text, fontFamily, maxFontSize: MAX_FONT_SIZE, width: TYPED_SIGNATURE_BOX_WIDTH, height }),
+    ...fitTypedSignature({
+      text,
+      fontFamily,
+      maxFontSize: MAX_FONT_SIZE,
+      width: TYPED_SIGNATURE_BOX_WIDTH,
+      height,
+      lineHeight: isHandwriting ? undefined : SANS_LINE_HEIGHT,
+      verticalClear: VERTICAL_CLEAR,
+    }),
   });
 
   const lowest = layoutIn(TYPED_SIGNATURE_BOX_HEIGHTS[0]);
 
-  if (lowest.fontSize >= WANTED_FONT_SIZE) {
+  if (lowest.fontSize >= wantedFontSize) {
     return lowest;
   }
 
   const layouts = [lowest, ...TYPED_SIGNATURE_BOX_HEIGHTS.slice(1).map(layoutIn)];
   const largest = Math.max(...layouts.map(({ fontSize }) => fontSize));
-  const enough = Math.min(WANTED_FONT_SIZE, largest * SIZE_SHARE_WORTH_GROWING_FOR);
+  const enough = Math.min(wantedFontSize, largest * SIZE_SHARE_WORTH_GROWING_FOR);
 
   return layouts.find(({ fontSize }) => fontSize >= enough) ?? lowest;
 };
