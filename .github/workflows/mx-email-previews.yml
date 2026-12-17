@@ -74,6 +74,6 @@ jobs:
         run: npm run typecheck -w @documenso/remix
 
       # MX's own unit tests in packages/lib (Documenso's own suites run upstream, not here).
-      - name: Unit test the typed signature fit
+      - name: Unit test the typed signature fit and the names on the certificate
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: npm run test -w @documenso/lib -- universal/field-renderer/fit-typed-signature.test.ts
+        run: npm run test -w @documenso/lib -- universal/field-renderer/fit-typed-signature.test.ts server-only/pdf/certificate-names.test.ts

@@ -737,6 +737,60 @@ const withdraw = async (label) =>
     await checkMails(`${label}, withdrawn`, mailbox.since(since));
   });
 
+/**
+ * One document signed by people with every kind of name, to see how the certificate page of the sealed
+ * PDF sets them: plain letters are drawn in the handwriting font, names with others in a wider one.
+ */
+const names = [
+  'Per Test',
+  'Dragoslav Obradović',
+  'Šćepan Đurđević-Stanković',
+  first.name,
+  'Aleksandra Konstantinovic-Radovanovic Petrovic',
+  'Kovács-Szentgyörgyi Erzsébet Boglárka',
+];
+
+const nameTrial = async (label, { wholeWords }) =>
+  await part(`${label}: names on the certificate page`, async () => {
+    const since = Date.now();
+    const people = names.map((name, index) => ({
+      name,
+      email: `signer-${index + 1}@partner-names.example`,
+      fields: [{ ...signatureField(index % 2 === 0 ? 10.1 : 55.5), positionY: 64 + Math.floor(index / 2) * 7 }],
+    }));
+    const document = await createDocument({ title: 'Six names', people });
+
+    for (const person of people) {
+      await sign(document, person);
+    }
+
+    const mail = await completedMail(document, people[0], since);
+    const file = path.join(out, 'pdf', `names-${label.replace(/\W+/g, '-')}.pdf`);
+
+    fs.writeFileSync(file, attachmentBytes(mail.attachments[0]));
+    drawPdf(file, file.replace(/\.pdf$/, ''), 150);
+
+    // Every word of every name has to be found whole twice, in the name column and in the signature
+    // box, and no line may start with a hyphen.
+    const text = run('pdftotext', ['-f', '3', file, '-']);
+    const wanted = new Map();
+
+    for (const word of names.flatMap((name) => name.split(/[\s-]+/))) {
+      wanted.set(word, (wanted.get(word) ?? 0) + 2);
+    }
+
+    const broken = [
+      ...[...wanted].filter(([word, times]) => text.split(word).length - 1 < times).map(([word]) => word),
+      ...text.split('\n').filter((line) => /^\s*-/.test(line)),
+    ];
+
+    if (wholeWords) {
+      check(`${label}: the certificate page keeps every word of a name whole`, broken.length === 0, broken.join('; '));
+    } else {
+      console.log(`     names that break inside a word: ${broken.join('; ') || 'none'}`);
+    }
+  });
+
 const main = async () => {
   await mailbox.listen(8025);
 
@@ -847,6 +901,8 @@ const main = async () => {
 
   await withdraw('earlier release');
   await photograph('earlier', { done: before.document, half, draft });
+
+  await nameTrial('earlier release', { wholeWords: false });
 
   const migrationsBefore = copy.sql('SELECT count(*) FROM "_prisma_migrations" WHERE finished_at IS NOT NULL');
   const storedBefore = copy.sql(
@@ -1002,6 +1058,7 @@ const main = async () => {
   });
 
   await withdraw('this release');
+  await nameTrial('this release', { wholeWords: true });
 
   await part('Two-step sign-in with the secret stored by the earlier release', async () => {
     await ownerPage.goto(`${front}/t/${team}/documents`);

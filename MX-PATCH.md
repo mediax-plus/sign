@@ -64,7 +64,10 @@ the v2.23.1 tag.
 14. Typed signatures shrink to fit their field (packages/lib/universal/field-renderer/fit-typed-signature.ts,
     with its unit test): the largest size at which the drawn name stays inside the box, on one or more
     lines broken only after a space or a hyphen, the same on the signing page and in the sealed PDF. The
-    Type tab of the signature dialog shrinks a long name to fit its box as well.
+    Type tab of the signature dialog shrinks a long name to fit its box as well. The signing certificate
+    does the same in its signature box, which grows for a long name
+    (packages/lib/server-only/pdf/typed-signature-box.ts), and breaks a double surname in its name column
+    after the hyphen.
 15. Base image: docker/Dockerfile names one Node.js and Alpine version by digest, so every build of a
     commit starts from the same base.
 16. Test copy: mx-tests/ and .github/workflows/mx-test-copy.yml start the app on GitHub with a throwaway

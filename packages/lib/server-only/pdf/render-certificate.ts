@@ -16,12 +16,12 @@ import { renderSVG } from 'uqr';
 
 import { NEXT_PUBLIC_WEBAPP_URL } from '../../constants/app';
 import { APP_I18N_OPTIONS } from '../../constants/i18n';
-import { getSignatureFontFamily } from '../../constants/pdf';
 import { RECIPIENT_ROLE_SIGNING_REASONS, RECIPIENT_ROLES_DESCRIPTION } from '../../constants/recipient-roles';
 import type { TDocumentAuditLogBaseSchema } from '../../types/document-audit-logs';
 import { svgToPng } from '../../utils/images/svg-to-png';
 import { breakTextForWidth } from './break-text';
 import { ensureFontLibrary } from './helpers';
+import { layoutTypedSignatureBox, TYPED_SIGNATURE_BOX_WIDTH } from './typed-signature-box';
 
 type ColumnWidths = [number, number, number];
 
@@ -297,7 +297,9 @@ const renderColumnTwo = (options: RenderColumnOptions) => {
     const signatureContainer = new Konva.Group({ x: 0, y: 0 });
 
     const minSignatureHeight = 40;
-    const maxSignatureWidth = 100;
+    const maxSignatureWidth = TYPED_SIGNATURE_BOX_WIDTH;
+
+    let signatureHeight = minSignatureHeight;
 
     // Signature content
     if (recipient.signatureField?.signature?.signatureImageAsBase64) {
@@ -315,33 +317,39 @@ const renderColumnTwo = (options: RenderColumnOptions) => {
       });
 
       signatureContainer.add(signatureImage);
+      signatureHeight = Math.max(signatureContainer.getClientRect().height, minSignatureHeight);
     } else if (recipient.signatureField?.signature?.typedSignature) {
-      const typedSig = new Konva.Text({
-        x: 2,
-        text: recipient.signatureField?.signature?.typedSignature,
-        padding: 4,
-        fontFamily: getSignatureFontFamily(recipient.signatureField?.signature?.typedSignature),
-        fontSize: 16,
+      // MX: a typed name keeps its words whole inside the box, as it does in its field on the document.
+      const box = layoutTypedSignatureBox(recipient.signatureField.signature.typedSignature);
+
+      const name = new Konva.Text({
+        x: 2 + box.offsetX,
+        text: box.text,
+        fontFamily: box.fontFamily,
+        fontSize: box.fontSize,
+        lineHeight: box.lineHeight,
         align: 'center',
-        verticalAlign: 'middle',
         width: maxSignatureWidth,
       });
 
-      if (typedSig.getClientRect().height < minSignatureHeight) {
-        typedSig.setAttrs({
-          height: minSignatureHeight,
-        });
+      // Only hundreds of letters are taller than the box even at the smallest size; the box cuts them off.
+      if (name.height() > box.height) {
+        name.height(box.height);
       }
 
-      signatureContainer.add(typedSig);
+      name.y(2 + (box.height - name.height()) / 2 + box.offsetY);
+      signatureContainer.add(name);
+
+      // Draws nothing: it keeps the lines below the box where they are, because each of them is placed
+      // by the height of what is above it, counted from its highest point.
+      signatureContainer.add(new Konva.Rect({ x: 2, y: 0, width: maxSignatureWidth, height: 1 }));
+      signatureHeight = box.height;
     }
 
     // Do not add the signature container for rejected recipients.
     if (!isRejected) {
       column.add(signatureContainer);
     }
-
-    const signatureHeight = Math.max(signatureContainer.getClientRect().height, minSignatureHeight);
 
     const signatureBorder = new Konva.Rect({
       x: 2,
