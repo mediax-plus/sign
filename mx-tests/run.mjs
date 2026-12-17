@@ -53,7 +53,7 @@ for (const folder of ['mails', 'pdf', 'pictures']) {
 
 const secret = (bytes) => crypto.randomBytes(bytes).toString('hex');
 
-const copy = new Copy({ composeFile: path.join(here, 'compose.yml'), work });
+const copy = new Copy({ composeFile: path.join(here, 'compose.yml'), work, out });
 const mailbox = new Mailbox();
 const meter = new Meter(copy, ['app', 'database']);
 
@@ -700,10 +700,42 @@ const part = async (name, action) => {
     check(`"${name}" ran to its end`, false, error.message.split('\n')[0].slice(0, 300));
     console.error(error.stack?.split('\n').slice(0, 6).join('\n'));
     await picture(ownerPage, `stopped-owner-${results.length}`).catch(() => {});
+    copy.keepLog();
+
+    try {
+      console.log(
+        copy.sql(
+          `SELECT "submittedAt"::time(0), status, retried, name FROM "BackgroundJob" WHERE "submittedAt" > now() - interval '5 minutes' AND status <> 'COMPLETED' ORDER BY 1`,
+        ) || '     every background job of the last five minutes is done',
+      );
+    } catch {
+      // The database is not there.
+    }
 
     return null;
   }
 };
+
+/** Takes back a document that was already sent. Only people who were already invited hear of it. */
+const withdraw = async (label) =>
+  await part(`${label}: a withdrawn document`, async () => {
+    const since = Date.now();
+    const withdrawn = await createDocument({ title: 'Withdrawn agreement' });
+
+    await until('both invitations to be noted as sent', () =>
+      copy
+        .sql(`SELECT count(*) = 2 FROM "Recipient" WHERE "envelopeId" = '${withdrawn.id}' AND "sendStatus" = 'SENT'`)
+        .includes('t'),
+    );
+    await api('POST', 'envelope/delete', { envelopeId: withdrawn.id });
+
+    const page = await fetch(withdrawn.links[first.email].replace(front, copy.direct));
+    check(`${label}: a withdrawn document no longer opens for signing`, page.status === 404, page.status);
+
+    await mailbox.wait('cancelled', { to: first.email, subject: /Cancelled/, since, timeout: 45_000 });
+    check(`${label}: the signers hear that it was withdrawn`, true);
+    await checkMails(`${label}, withdrawn`, mailbox.since(since));
+  });
 
 const main = async () => {
   await mailbox.listen(8025);
@@ -813,6 +845,7 @@ const main = async () => {
   await sign(half, first);
   const draft = await createDocument({ title: 'Draft agreement', send: false });
 
+  await withdraw('earlier release');
   await photograph('earlier', { done: before.document, half, draft });
 
   const migrationsBefore = copy.sql('SELECT count(*) FROM "_prisma_migrations" WHERE finished_at IS NOT NULL');
@@ -939,7 +972,7 @@ const main = async () => {
     `UPDATE "Recipient" SET "nextReminderAt" = now() - interval '1 minute' WHERE id = ${Number(waiting.envelope.recipients.find(({ email }) => email === first.email).id)}`,
   );
 
-  const refused = await part('Reminders, a refusal and a withdrawn document', async () => {
+  const refused = await part('Reminders and a refusal', async () => {
     const otherSince = Date.now();
     const waitingPerson = waiting.envelope.recipients.find(({ email }) => email === second.email);
     await api('POST', 'envelope/redistribute', { envelopeId: waiting.id, recipients: [waitingPerson.id] });
@@ -963,21 +996,12 @@ const main = async () => {
     await mailbox.wait('rejection confirmed', { to: second.email, subject: /Rejection Confirmed/, since: otherSince });
     check('a refusal reaches the owner and is confirmed to the signer', true);
 
-    // Only people who were already invited hear that a document was withdrawn.
-    const withdrawn = await createDocument({ title: 'Withdrawn agreement' });
-    await until('both invitations to be noted as sent', () =>
-      copy
-        .sql(`SELECT count(*) = 2 FROM "Recipient" WHERE "envelopeId" = '${withdrawn.id}' AND "sendStatus" = 'SENT'`)
-        .includes('t'),
-    );
-    await api('POST', 'envelope/delete', { envelopeId: withdrawn.id });
-    await mailbox.wait('cancelled', { to: first.email, subject: /Cancelled/, since: otherSince });
-    const withdrawnPage = await fetch(withdrawn.links[first.email].replace(front, copy.direct));
-    check('a withdrawn document no longer opens for signing', withdrawnPage.status === 404, withdrawnPage.status);
-    await checkMails('reminders, refusal, withdrawal', mailbox.since(otherSince));
+    await checkMails('reminders and refusal', mailbox.since(otherSince));
 
     return refused;
   });
+
+  await withdraw('this release');
 
   await part('Two-step sign-in with the secret stored by the earlier release', async () => {
     await ownerPage.goto(`${front}/t/${team}/documents`);
@@ -1164,8 +1188,36 @@ const main = async () => {
           `| ${limit === '0' ? 'none' : limit} | ${name}, ${pages} pages, ${(pdf.length / 1048576).toFixed(1)} MB | ${Math.round(app.program)} | ${Math.round(database.program)} | ${Math.round((Date.now() - since) / 1000)} s | ${outcome} |`,
         );
         console.log(`     ${rows.at(-1)}`);
+
+        if (limit !== '0') {
+          check(`within ${limit}: a document of the kind "${name}" goes through`, outcome === 'signed and sealed', outcome);
+        }
       }
     }
+
+    // Two of the largest at the same moment: worth knowing, not a promise.
+    await copy.up({ TEST_APP_MEMORY: process.env.LIMIT_APP_MEMORY });
+    copy.compose('restart', 'app');
+    await copy.up();
+    meter.refresh();
+    meter.phase = 'two scans of 19 MB at once';
+
+    const started = copy.inspect('app', '{{.State.StartedAt}}');
+    const pair = await Promise.allSettled(
+      ['Pair one', 'Pair two'].map(async (title) => {
+        const since = Date.now();
+        const document = await createDocument({ title, pdf: scans.at(-1).pdf, people: [twoSigners[1]] });
+
+        await sign(document, second);
+        await completedMail(document, second, since);
+      }),
+    );
+    const restarted = copy.inspect('app', '{{.State.StartedAt}}') !== started;
+
+    rows.push(
+      `| ${process.env.LIMIT_APP_MEMORY} | two scans of 19 MB at once | ${Math.round(meter.phases[meter.phase].app.program)} | ${Math.round(meter.phases[meter.phase].database.program)} | | ${pair.filter(({ status }) => status === 'fulfilled').length} of 2 signed and sealed${restarted ? '; the app ran out of memory and started again' : ''} |`,
+    );
+    console.log(`     ${rows.at(-1)}`);
 
     fs.writeFileSync(
       path.join(out, 'memory.md'),

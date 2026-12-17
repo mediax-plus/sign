@@ -51,9 +51,26 @@ export const run = (command, args, options = {}) =>
   execFileSync(command, args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, ...options });
 
 export class Copy {
-  constructor({ composeFile, work }) {
+  logCount = 0;
+
+  constructor({ composeFile, work, out }) {
     this.composeFile = composeFile;
     this.settings = { TEST_WORK: work };
+    this.out = out;
+  }
+
+  /** Keeps the app's log so far; a replaced container takes its log with it. */
+  keepLog() {
+    try {
+      const log = this.logs('app');
+
+      if (log) {
+        this.logCount++;
+        fs.writeFileSync(path.join(this.out, `app-${String(this.logCount).padStart(2, '0')}.log`), log);
+      }
+    } catch {
+      // Nothing was started yet.
+    }
   }
 
   compose(...args) {
@@ -65,6 +82,10 @@ export class Copy {
 
   /** Starts or changes the copy with the given settings and waits until the app answers. */
   async up(settings = {}, services = []) {
+    if (Object.keys(settings).length > 0) {
+      this.keepLog();
+    }
+
     Object.assign(this.settings, settings);
     this.compose('up', '-d', ...services);
     await until('the app to answer its health page', async () => (await fetch(`${this.direct}/api/health`)).ok, {

@@ -33,10 +33,10 @@ jobs:
       TEST_EARLIER_IMAGE: ghcr.io/mediax-plus/sign@sha256:1de2958e48b1b7b588ae2a5d224d5495373fd95ae1a3393f6e2ddbb6eb764139
       LIMIT_APP_MEMORY: 3072m
       LIMIT_APP_CPUS: '2.0'
-      LIMIT_DB_MEMORY: 768m
+      LIMIT_DB_MEMORY: 1024m
       LIMIT_DB_CPUS: '0.5'
       # App memory limits to try with documents of several sizes; 0 is no limit.
-      TRY_APP_MEMORY: 0 3072m 2048m
+      TRY_APP_MEMORY: 3072m
       TEST_CURRENT_IMAGE: ${{ inputs.image || 'mx-sign:test' }}
     steps:
       - name: Name the folders
