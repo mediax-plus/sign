@@ -900,9 +900,8 @@ const main = async () => {
   const draft = await createDocument({ title: 'Draft agreement', send: false });
 
   await withdraw('earlier release');
-  await photograph('earlier', { done: before.document, half, draft });
-
   await nameTrial('earlier release', { wholeWords: false });
+  await photograph('earlier', { done: before.document, half, draft });
 
   const migrationsBefore = copy.sql('SELECT count(*) FROM "_prisma_migrations" WHERE finished_at IS NOT NULL');
   const storedBefore = copy.sql(

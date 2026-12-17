@@ -8,7 +8,12 @@ import Konva from 'konva';
 import { beforeAll, describe, expect, it } from 'vitest';
 
 import { breakTextForWidth } from './break-text';
-import { layoutTypedSignatureBox, TYPED_SIGNATURE_BOX_HEIGHTS, TYPED_SIGNATURE_BOX_WIDTH } from './typed-signature-box';
+import {
+  createTypedSignatureNode,
+  layoutTypedSignatureBox,
+  TYPED_SIGNATURE_BOX_HEIGHTS,
+  TYPED_SIGNATURE_BOX_WIDTH,
+} from './typed-signature-box';
 
 // The certificate measures the app's own font files; without them skia-canvas silently measures
 // whatever font the machine has, and the line breaks below mean nothing.
@@ -27,11 +32,12 @@ beforeAll(() => {
 });
 
 const LONG_NAME = 'Aleksandra Konstantinović-Radovanović Petrović';
+const DOUBLE_SURNAME = 'Šćepan Đurđević-Stanković';
 
 const NAMES = [
   'Ana Lee',
   'Dragoslav Obradović',
-  'Šćepan Đurđević-Stanković',
+  DOUBLE_SURNAME,
   LONG_NAME,
   'Aleksandra Konstantinovic-Radovanovic Petrovic',
   'Kovács-Szentgyörgyi Erzsébet Boglárka',
@@ -68,15 +74,33 @@ describe('layoutTypedSignatureBox', () => {
     expect(layoutTypedSignatureBox('Ana Lee')).toMatchObject({ fontSize: 16, height: TYPED_SIGNATURE_BOX_HEIGHTS[0] });
   });
 
-  it('grows the box until a long name is as large as the name beside it', () => {
-    const box = layoutTypedSignatureBox(LONG_NAME);
+  it.each([DOUBLE_SURNAME, LONG_NAME])('grows the box until "%s" stands out from the name beside it', (name) => {
+    const box = layoutTypedSignatureBox(name);
 
     expect(box.height).toBeGreaterThan(TYPED_SIGNATURE_BOX_HEIGHTS[0]);
-    expect(box.fontSize).toBeGreaterThanOrEqual(10);
+    expect(box.fontSize).toBeGreaterThanOrEqual(12);
   });
 
   it('does not grow the box for one long word, which a taller box would not make larger', () => {
     expect(layoutTypedSignatureBox('Konstantinopolitanović').height).toBe(TYPED_SIGNATURE_BOX_HEIGHTS[0]);
+  });
+});
+
+describe('createTypedSignatureNode', () => {
+  const drawnLines = (node: Konva.Text) =>
+    (node as unknown as { textArr: { text: string }[] }).textArr.map((line) => line.text);
+
+  it.each(NAMES)('draws every line of "%s"', (name) => {
+    expect(drawnLines(createTypedSignatureNode(name).node)).toEqual(layoutTypedSignatureBox(name).text.split('\n'));
+  });
+
+  it('cuts a text of hundreds of letters off at the box', () => {
+    const text = 'Đorđević '.repeat(80);
+    const { node, height } = createTypedSignatureNode(text);
+
+    expect(drawnLines(node).join(' ').length).toBeLessThan(text.trim().length);
+    expect(node.y()).toBeGreaterThanOrEqual(0);
+    expect(node.y() + node.height()).toBeLessThanOrEqual(height);
   });
 });
 

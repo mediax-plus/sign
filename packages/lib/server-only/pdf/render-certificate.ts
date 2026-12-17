@@ -21,7 +21,7 @@ import type { TDocumentAuditLogBaseSchema } from '../../types/document-audit-log
 import { svgToPng } from '../../utils/images/svg-to-png';
 import { breakTextForWidth } from './break-text';
 import { ensureFontLibrary } from './helpers';
-import { layoutTypedSignatureBox, TYPED_SIGNATURE_BOX_WIDTH } from './typed-signature-box';
+import { createTypedSignatureNode, TYPED_SIGNATURE_BOX_WIDTH } from './typed-signature-box';
 
 type ColumnWidths = [number, number, number];
 
@@ -320,30 +320,15 @@ const renderColumnTwo = (options: RenderColumnOptions) => {
       signatureHeight = Math.max(signatureContainer.getClientRect().height, minSignatureHeight);
     } else if (recipient.signatureField?.signature?.typedSignature) {
       // MX: a typed name keeps its words whole inside the box, as it does in its field on the document.
-      const box = layoutTypedSignatureBox(recipient.signatureField.signature.typedSignature);
+      const typedSignature = createTypedSignatureNode(recipient.signatureField.signature.typedSignature);
 
-      const name = new Konva.Text({
-        x: 2 + box.offsetX,
-        text: box.text,
-        fontFamily: box.fontFamily,
-        fontSize: box.fontSize,
-        lineHeight: box.lineHeight,
-        align: 'center',
-        width: maxSignatureWidth,
-      });
-
-      // Only hundreds of letters are taller than the box even at the smallest size; the box cuts them off.
-      if (name.height() > box.height) {
-        name.height(box.height);
-      }
-
-      name.y(2 + (box.height - name.height()) / 2 + box.offsetY);
-      signatureContainer.add(name);
+      typedSignature.node.move({ x: 2, y: 2 });
+      signatureContainer.add(typedSignature.node);
 
       // Draws nothing: it keeps the lines below the box where they are, because each of them is placed
       // by the height of what is above it, counted from its highest point.
       signatureContainer.add(new Konva.Rect({ x: 2, y: 0, width: maxSignatureWidth, height: 1 }));
-      signatureHeight = box.height;
+      signatureHeight = typedSignature.height;
     }
 
     // Do not add the signature container for rejected recipients.

@@ -1,15 +1,17 @@
+import Konva from 'konva';
+
 import { getSignatureFontFamily } from '../../constants/pdf';
 import { fitTypedSignature } from '../../universal/field-renderer/fit-typed-signature';
 
 export const TYPED_SIGNATURE_BOX_WIDTH = 100;
 
-/** The box starts at the first height and grows only for a name that would be hard to read in it. */
+/** The box starts at the first height and grows only for a name that would be small in it. */
 export const TYPED_SIGNATURE_BOX_HEIGHTS = [40, 52, 64];
 
 const MAX_FONT_SIZE = 16;
 
-// The certificate sets names in this size, so a typed signature should not be smaller than that.
-const READABLE_FONT_SIZE = 10;
+// The certificate sets names at 10, and a signature should stand out from the name beside it.
+const WANTED_FONT_SIZE = 12;
 
 // A taller box must earn its height: a single long word is as large in the lowest one.
 const SIZE_SHARE_WORTH_GROWING_FOR = 0.95;
@@ -17,7 +19,7 @@ const SIZE_SHARE_WORTH_GROWING_FOR = 0.95;
 /**
  * Lays out a typed signature for its box on the signing certificate: whole words, broken only after
  * a space or a hyphen, as large as they fit up to the certificate's own size, and the lowest box in
- * which the name is readable.
+ * which the name gets the wanted size.
  */
 export const layoutTypedSignatureBox = (text: string) => {
   const fontFamily = getSignatureFontFamily(text);
@@ -30,13 +32,30 @@ export const layoutTypedSignatureBox = (text: string) => {
 
   const lowest = layoutIn(TYPED_SIGNATURE_BOX_HEIGHTS[0]);
 
-  if (lowest.fontSize >= READABLE_FONT_SIZE) {
+  if (lowest.fontSize >= WANTED_FONT_SIZE) {
     return lowest;
   }
 
   const layouts = [lowest, ...TYPED_SIGNATURE_BOX_HEIGHTS.slice(1).map(layoutIn)];
   const largest = Math.max(...layouts.map(({ fontSize }) => fontSize));
-  const enough = Math.min(READABLE_FONT_SIZE, largest * SIZE_SHARE_WORTH_GROWING_FOR);
+  const enough = Math.min(WANTED_FONT_SIZE, largest * SIZE_SHARE_WORTH_GROWING_FOR);
 
   return layouts.find(({ fontSize }) => fontSize >= enough) ?? lowest;
+};
+
+/** The typed signature as a text node centred in its box, whose corner is at 0,0, and the height of that box. */
+export const createTypedSignatureNode = (text: string) => {
+  const { height, boxHeight, offsetX, offsetY, ...font } = layoutTypedSignatureBox(text);
+
+  const node = new Konva.Text({ ...font, x: offsetX, align: 'center', width: TYPED_SIGNATURE_BOX_WIDTH });
+
+  // Konva drops the lines that do not fit a fixed height, and the line boxes of a fitted name can be
+  // taller than the box itself. So only a text of hundreds of letters gets a fixed height.
+  if (node.height() > boxHeight) {
+    node.height(boxHeight);
+  }
+
+  node.y((height - node.height()) / 2 + offsetY);
+
+  return { node, height };
 };
