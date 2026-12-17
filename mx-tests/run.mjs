@@ -1094,10 +1094,17 @@ const main = async () => {
     const backHalf = await createDocument({ title: 'Agreement across the step back' });
     await sign(backHalf, first);
 
+    // The worst moment to go back: the newest database change is marked as unfinished, as after a stop in
+    // the middle of it. Prisma then refuses to go on (P3009), and the app has to start all the same.
+    copy.sql(
+      'UPDATE "_prisma_migrations" SET finished_at = NULL WHERE id = (SELECT id FROM "_prisma_migrations" ORDER BY started_at DESC LIMIT 1)',
+    );
     await copy.up({ TEST_APP_IMAGE: earlier });
     meter.refresh();
     meter.phase = 'earlier release again';
     await checkVersion('back on the earlier release', earlier);
+    check('the earlier release starts although a database change is marked as unfinished', /P3009/.test(copy.logs('app')));
+    copy.sql('UPDATE "_prisma_migrations" SET finished_at = now() WHERE finished_at IS NULL');
 
     const opened = [];
     for (const document of [before.document, half, after.document, uploaded, waiting, refused, backHalf].filter(Boolean)) {
