@@ -198,7 +198,90 @@ export const makePdf = ({ title, pages = 2, pictureMegabytes = 0 }) => {
     }
   }
 
-  const parts = [Buffer.from('%PDF-1.7\n%âãÏÓ\n', 'latin1')];
+  return assemble(objects);
+};
+
+/** A PDF whose pages are each one scanned picture, like an agreement from an office scanner. */
+export const makeScan = ({ jpeg, width, height, pages }) => {
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    `<< /Type /Pages /Count ${pages} /Kids [${Array.from({ length: pages }, (_, i) => `${3 + i * 3} 0 R`).join(' ')}] >>`,
+  ].map((body) => Buffer.from(body, 'latin1'));
+
+  for (let index = 0; index < pages; index++) {
+    const content = 'q 595 0 0 842 0 0 cm /Picture Do Q';
+
+    objects.push(
+      Buffer.from(
+        `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /XObject << /Picture ${5 + index * 3} 0 R >> >> /Contents ${4 + index * 3} 0 R >>`,
+        'latin1',
+      ),
+      Buffer.from(`<< /Length ${content.length} >>\nstream\n${content}\nendstream`, 'latin1'),
+      Buffer.concat([
+        Buffer.from(
+          `<< /Type /XObject /Subtype /Image /Width ${width} /Height ${height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpeg.length} >>\nstream\n`,
+          'latin1',
+        ),
+        jpeg,
+        Buffer.from('\nendstream', 'latin1'),
+      ]),
+    );
+  }
+
+  return assemble(objects);
+};
+
+/** One A4 page as a colour scan at 300 dpi: text on paper with the grain a scanner leaves. */
+export const scannedPage = async (page) => {
+  const width = 2480;
+  const height = 3508;
+  const data = await page.evaluate(
+    async ({ width, height }) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+
+      const context = canvas.getContext('2d');
+      context.fillStyle = '#f7f5f0';
+      context.fillRect(0, 0, width, height);
+      context.fillStyle = '#222';
+      context.font = '44px serif';
+
+      for (let line = 0; line < 42; line++) {
+        context.fillText(`Line ${line + 1}: an invented sentence on an invented, scanned page.`, 240, 300 + line * 70);
+      }
+
+      const image = context.getImageData(0, 0, width, height);
+
+      for (let i = 0; i < image.data.length; i += 4) {
+        const grain = (Math.random() - 0.5) * 24;
+
+        image.data[i] += grain;
+        image.data[i + 1] += grain;
+        image.data[i + 2] += grain;
+      }
+
+      context.putImageData(image, 0, 0);
+
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.8));
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      let text = '';
+
+      for (let i = 0; i < bytes.length; i += 32768) {
+        text += String.fromCharCode(...bytes.subarray(i, i + 32768));
+      }
+
+      return btoa(text);
+    },
+    { width, height },
+  );
+
+  return { jpeg: Buffer.from(data, 'base64'), width, height };
+};
+
+/** Numbers the objects and adds the table a PDF ends with. */
+const assemble = (objects) => {
+  const parts = [Buffer.from('%PDF-1.7\n%\xe2\xe3\xcf\xd3\n', 'latin1')];
   const offsets = [];
   let position = parts[0].length;
 

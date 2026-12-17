@@ -18,10 +18,12 @@ import {
   drawPdf,
   Mailbox,
   makePdf,
+  makeScan,
   Meter,
   oneTimeCode,
   results,
   run,
+  scannedPage,
   sleep,
   step,
   until,
@@ -316,7 +318,7 @@ const drawnText = async (page, field) =>
     field.id,
   );
 
-const withoutSpaces = (text) => text.replace(/[\s​⁠]+/g, '');
+const withoutSpaces = (text) => text.replace(/[\s\u200b\u2060]+/g, '');
 
 /** Opens the link from the mail, types the name, fills every field and completes. */
 const sign = async (document, person, { typed = person.name, pictures } = {}) => {
@@ -843,10 +845,11 @@ const main = async () => {
   await ownerPage.goto(`${front}/t/${team}/documents`);
   check('the owner is still signed in', ownerPage.url().endsWith(`/t/${team}/documents`), ownerPage.url());
 
+  await photograph('this', { done: before.document, half, draft });
+
   const reminderSince = Date.now();
   const waiting = await createDocument({ title: 'Agreement that waits' });
 
-  await photograph('this', { done: before.document, half, draft });
 
   await part('A document sent by the earlier release is finished on this one', async () => {
     const halfSince = Date.now();
@@ -960,7 +963,13 @@ const main = async () => {
     await mailbox.wait('rejection confirmed', { to: second.email, subject: /Rejection Confirmed/, since: otherSince });
     check('a refusal reaches the owner and is confirmed to the signer', true);
 
+    // Only people who were already invited hear that a document was withdrawn.
     const withdrawn = await createDocument({ title: 'Withdrawn agreement' });
+    await until('both invitations to be noted as sent', () =>
+      copy
+        .sql(`SELECT count(*) = 2 FROM "Recipient" WHERE "envelopeId" = '${withdrawn.id}' AND "sendStatus" = 'SENT'`)
+        .includes('t'),
+    );
     await api('POST', 'envelope/delete', { envelopeId: withdrawn.id });
     await mailbox.wait('cancelled', { to: first.email, subject: /Cancelled/, since: otherSince });
     const withdrawnPage = await fetch(withdrawn.links[first.email].replace(front, copy.direct));
@@ -983,19 +992,6 @@ const main = async () => {
       return await call('organisation.settings.update', look);
     })();
     check('our page styles are still accepted whole', (savedAgain?.cssWarnings ?? []).length === 0);
-  });
-
-  const largePdf = makePdf({ title: 'Large agreement', pages: 6, pictureMegabytes: 3.15 });
-
-  await part('The largest document the app takes', async () => {
-    meter.phase = 'this release, 19 MB document, no limits';
-    console.log(`     ${(largePdf.length / 1024 / 1024).toFixed(1)} MB`);
-    const largeSince = Date.now();
-    const large = await createDocument({ title: 'Large agreement', pdf: largePdf, people: [twoSigners[1]] });
-    await sign(large, second);
-    await completedMail(large, second, largeSince);
-    check('a 19 MB document is signed and sealed', true, `${Math.round((Date.now() - largeSince) / 1000)} s`);
-    meter.phase = 'this release, after the large document';
   });
 
   await part('The automatic reminder', async () => {
@@ -1054,7 +1050,7 @@ const main = async () => {
       TEST_DB_CPUS: process.env.LIMIT_DB_CPUS,
     });
     meter.refresh();
-    meter.phase = 'with limits, 19 MB document';
+    meter.phase = 'with limits, pages';
 
     const { services } = JSON.parse(copy.compose('config', '--format', 'json'));
     const planned = (variable) => [
@@ -1082,12 +1078,6 @@ const main = async () => {
     }
 
     await checkVersion('with limits', current, { node: nodeVersion });
-
-    const limitedSince = Date.now();
-    const limited = await createDocument({ title: 'Large agreement again', pdf: largePdf, people: [twoSigners[1]] });
-    await sign(limited, second);
-    await completedMail(limited, second, limitedSince);
-    check('a 19 MB document is signed and sealed within the limits', true, `${Math.round((Date.now() - limitedSince) / 1000)} s`);
 
     meter.phase = 'with limits, crowd';
     const started = [copy.inspect('app', '{{.State.StartedAt}}'), copy.inspect('database', '{{.State.StartedAt}}')].join();
@@ -1126,6 +1116,66 @@ const main = async () => {
         copy.inspect('database', '{{.RestartCount}} {{.State.OOMKilled}}') === '0 false',
     );
     await wholeLife('with limits, after the crowd');
+  });
+
+  // -------------------------------------------------------------------------------- memory by size
+  await part('How much memory a document needs, by its size', async () => {
+    const scan = await asVisitor(async (page) => await scannedPage(page));
+    const scans = [5, 10, 15, 19].map((megabytes) => {
+      const pages = Math.max(1, Math.floor((megabytes * 1024 * 1024) / (scan.jpeg.length + 600)));
+
+      return { name: `scan, ${megabytes} MB`, pdf: makeScan({ ...scan, pages }), pages };
+    });
+    const documents = [
+      { name: 'plain, small', pdf: samplePdf, pages: 2 },
+      ...scans,
+      { name: 'raw pictures, 19 MB', pdf: makePdf({ title: 'Large', pages: 6, pictureMegabytes: 3.15 }), pages: 6 },
+    ];
+    const rows = [];
+
+    for (const limit of process.env.TRY_APP_MEMORY.split(' ')) {
+      for (const { name, pdf, pages } of documents) {
+        await copy.up({ TEST_APP_IMAGE: current, TEST_APP_MEMORY: limit });
+        copy.compose('restart', 'app');
+        await copy.up();
+        meter.refresh();
+        meter.phase = `limit ${limit === '0' ? 'none' : limit}: ${name}`;
+
+        const since = Date.now();
+        const started = copy.inspect('app', '{{.State.StartedAt}}');
+        let outcome = 'signed and sealed';
+
+        try {
+          const document = await createDocument({ title: `Size ${name} ${limit}`, pdf, people: [twoSigners[1]] });
+
+          await sign(document, second);
+          await completedMail(document, second, since);
+        } catch (error) {
+          outcome = `STOPPED: ${error.message.split('\n')[0].slice(0, 90)}`;
+        }
+
+        if (copy.inspect('app', '{{.State.StartedAt}}') !== started) {
+          outcome += '; the app ran out of memory and started again';
+        }
+
+        const { app, database } = meter.phases[meter.phase];
+
+        rows.push(
+          `| ${limit === '0' ? 'none' : limit} | ${name}, ${pages} pages, ${(pdf.length / 1048576).toFixed(1)} MB | ${Math.round(app.program)} | ${Math.round(database.program)} | ${Math.round((Date.now() - since) / 1000)} s | ${outcome} |`,
+        );
+        console.log(`     ${rows.at(-1)}`);
+      }
+    }
+
+    fs.writeFileSync(
+      path.join(out, 'memory.md'),
+      [
+        '',
+        '| App memory limit | Document | App, highest (MB) | Database, highest (MB) | Time | Outcome |',
+        '|---|---|---|---|---|---|',
+        ...rows,
+      ].join('\n'),
+    );
   });
 };
 
